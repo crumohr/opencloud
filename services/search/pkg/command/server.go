@@ -2,7 +2,9 @@ package command
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
 	"os/signal"
 	"time"
 
@@ -41,6 +43,9 @@ func Server(cfg *config.Config) *cobra.Command {
 			return configlog.ReturnFatal(parser.ParseConfig(cfg))
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if cfg.Engine.Type == "bleve" && cfg.Engine.OpenSearch.ContentAnalysisFile != "" {
+				return errors.New("SEARCH_ENGINE_OPEN_SEARCH_CONTENT_ANALYSIS_FILE needs the open-search engine")
+			}
 			logger := log.Configure(cfg.Service.Name, cfg.Commons, cfg.LogLevel)
 			traceProvider, err := tracing.GetTraceProvider(cmd.Context(), cfg.Commons.TracesExporter, cfg.Service.Name)
 			if err != nil {
@@ -86,9 +91,18 @@ func Server(cfg *config.Config) *cobra.Command {
 					return err
 				}
 
+				indexOptions := []opensearch.IndexOption{opensearch.WithContentAnalyzer(cfg.ContentAnalyzer)}
+				if path := cfg.Engine.OpenSearch.ContentAnalysisFile; path != "" {
+					definitions, err := os.ReadFile(path)
+					if err != nil {
+						return fmt.Errorf("SEARCH_ENGINE_OPEN_SEARCH_CONTENT_ANALYSIS_FILE: %w", err)
+					}
+					indexOptions = append(indexOptions, opensearch.WithContentAnalysis(definitions))
+				}
+
 				// a hung cluster must fail the start, not block it forever
 				startupCtx, cancelStartup := context.WithTimeout(ctx, time.Minute)
-				openSearchBackend, err := opensearch.NewBackend(startupCtx, cfg.Engine.OpenSearch.ResourceIndex.Name, client, logger, opensearch.WithContentAnalyzer(cfg.ContentAnalyzer))
+				openSearchBackend, err := opensearch.NewBackend(startupCtx, cfg.Engine.OpenSearch.ResourceIndex.Name, client, logger, indexOptions...)
 				cancelStartup()
 				if err != nil {
 					return fmt.Errorf("failed to create OpenSearch backend: %w", err)
